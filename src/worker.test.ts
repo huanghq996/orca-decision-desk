@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { LIMITS_TEXT, POLICY_TEXT, tempRepo } from './test-repo'
-import { REPO, createActivate } from './worker'
+import { REPO, createActivate, sshOnPath, sshProgram } from './worker'
 
 test('请求里带未知类别：整份拒绝，指出位置，文件与提交不变', async () => {
   const repo = tempRepo()
@@ -217,6 +217,7 @@ test('远程模式：ssh 以 255 退出却不说原因时，收集 ssh -V、-v -
     await assert.rejects(worker.request('policy.get'), (err: unknown) => {
       const m = err instanceof Error ? err.message : String(err)
       assert.match(m, /连不上 dev（huanghq@dev\.example）：ssh 没有输出任何错误。\n环境：SystemRoot.*TEMP.*PATH /)
+      assert.match(m, /\nworker 进程：linux \S+；实际调用：ssh；PATH 里的 ssh：\/tmp\/ao-fake-ssh-\w+\/ssh/)
       assert.match(m, /\nssh -V（退出码 0）：OpenSSH_for_Windows_9\.5p1, LibreSSL 3\.8\.2\n/)
       assert.match(m, /\nssh -v -E（退出码 255）管道输出：（没有输出）\n日志文件末尾：\ndebug1: Reading configuration data\ndebug1: socket: Invalid argument$/)
       return true
@@ -228,4 +229,18 @@ test('远程模式：ssh 以 255 退出却不说原因时，收集 ssh -V、-v -
   } finally {
     ssh.cleanup()
   }
+})
+
+test('Windows 上固定用系统自带的 OpenSSH，不按 PATH 找同名程序', () => {
+  const env = { SystemRoot: 'C:\\Windows', Path: 'C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32\\OpenSSH' }
+  const files = new Set(['C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'C:\\Program Files\\Git\\usr\\bin\\ssh.exe'])
+  const exists = (p: string) => files.has(p)
+  assert.equal(sshProgram('win32', env, exists), 'C:\\Windows\\System32\\OpenSSH\\ssh.exe')
+  // 32 位进程里 System32 被重定向，Sysnative 才是真的 System32
+  files.add('C:\\Windows\\Sysnative\\OpenSSH\\ssh.exe')
+  assert.equal(sshProgram('win32', env, exists), 'C:\\Windows\\Sysnative\\OpenSSH\\ssh.exe')
+  // 环境变量名大小写不敏感；系统里没装 OpenSSH 时退回按 PATH 找
+  assert.equal(sshProgram('win32', { SYSTEMROOT: 'D:\\Win' }, () => false), 'ssh')
+  assert.equal(sshProgram('linux', env, exists), 'ssh')
+  assert.deepEqual(sshOnPath('win32', env, exists), ['C:\\Program Files\\Git\\usr\\bin\\ssh.exe', 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'])
 })

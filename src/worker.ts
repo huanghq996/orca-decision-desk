@@ -3,7 +3,7 @@
 // src/panel/policy-cli.ts，以子进程调用；判定逻辑只有仓库里那一份。
 // 设置「dev 的 SSH 目标」留空时在本机起子进程；填了就经 ssh 到那台机器上执行（插件装在另一台电脑的 Orca 里时用）。
 import { execFile } from 'node:child_process'
-import { readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -44,10 +44,37 @@ export async function readRemote(orca: OrcaWorkerApi): Promise<Remote | null> {
 
 const SSH_OPTS = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']
 
+function envGet(env: NodeJS.ProcessEnv, key: string): string {
+  return Object.entries(env).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1] ?? ''
+}
+
+/**
+ * 要调用的 ssh。Windows 上固定用系统自带的 OpenSSH，不按 PATH 找：GS-PC 上 Orca worker 按名字 ssh 起的程序连 `ssh -V`
+ * 都静默以 255 退出（2026-12-07），而 PowerShell 里的是 System32\OpenSSH\ssh.exe。32 位进程看 System32 会被重定向，先试 Sysnative。
+ */
+export function sshProgram(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): string {
+  if (platform !== 'win32') return 'ssh'
+  const root = envGet(env, 'SystemRoot') || 'C:\\Windows'
+  const hit = ['Sysnative', 'System32'].map((d) => path.win32.join(root, d, 'OpenSSH', 'ssh.exe')).find((p) => exists(p))
+  return hit ?? 'ssh'
+}
+
+/** PATH 里所有叫 ssh 的可执行文件，按查找顺序（诊断用）。 */
+export function sshOnPath(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): string[] {
+  const win = platform === 'win32'
+  const names = win ? ['ssh.com', 'ssh.exe', 'ssh.bat', 'ssh.cmd'] : ['ssh']
+  const join = win ? path.win32.join : path.posix.join
+  return envGet(env, 'PATH')
+    .split(win ? ';' : ':')
+    .filter(Boolean)
+    .flatMap((dir) => names.map((n) => join(dir, n)))
+    .filter((p) => exists(p))
+}
+
 /** 跑一次 ssh，收回退出码、stdout、stderr（stdin 写空后立即关闭）。 */
 function runSsh(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: string; out: string }> {
   return new Promise((resolve) => {
-    const child = execFile('ssh', args, { env, encoding: 'utf8', timeout: 15_000 }, (err, stdout, stderr) => {
+    const child = execFile(sshProgram(process.platform, env), args, { env, encoding: 'utf8', timeout: 15_000 }, (err, stdout, stderr) => {
       resolve({ code: String(err ? (err.code ?? err.signal) : 0), out: `${stdout}${stderr}`.trim() })
     })
     child.stdin?.end('')
@@ -60,7 +87,7 @@ function runSsh(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: string;
  */
 async function sshDiagnose(remote: Remote, env: NodeJS.ProcessEnv): Promise<string> {
   const has = (k: string) => Object.keys(env).some((x) => x.toLowerCase() === k.toLowerCase())
-  const pathVal = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] ?? ''
+  const pathVal = envGet(env, 'PATH')
   const envLine = `环境：${['SystemRoot', 'USERPROFILE', 'HOME', 'TEMP'].map((k) => `${k}${has(k) ? '有' : '无'}`).join('、')}；PATH ${pathVal ? (/openssh/i.test(pathVal) ? '含 OpenSSH' : '不含 OpenSSH') : '无'}`
   const version = await runSsh(['-V'], env)
   const log = path.join(tmpdir(), `decision-desk-ssh-${process.pid}-${Date.now()}.log`)
@@ -72,8 +99,10 @@ async function sshDiagnose(remote: Remote, env: NodeJS.ProcessEnv): Promise<stri
   } catch {
     file = `（没有生成日志文件 ${log}）`
   }
+  const onPath = sshOnPath(process.platform, env)
   return [
     envLine,
+    `worker 进程：${process.platform} ${process.arch}；实际调用：${sshProgram(process.platform, env)}；PATH 里的 ssh：${onPath.length ? onPath.join('；') : '（没有）'}`,
     `ssh -V（退出码 ${version.code}）：${version.out || '（没有输出）'}`,
     `ssh -v -E（退出码 ${verbose.code}）管道输出：${verbose.out || '（没有输出）'}`,
     `日志文件末尾：\n${file}`,
@@ -84,7 +113,7 @@ function policyCli<T>(command: Command, repoRoot: string, remote: Remote | null,
   // Orca 的 worker 可能跑在 Electron 的 Node 模式下；去掉 NODE_OPTIONS，免得把宿主的加载钩子带进子进程
   const { NODE_OPTIONS: _, ...env } = process.env
   const [file, args, childEnv] = remote
-    ? ['ssh', [...SSH_OPTS, remote.ssh, `${remote.node} ${remote.repo}/src/panel/policy-cli.ts ${command} ${remote.repo}`], env]
+    ? [sshProgram(process.platform, env), [...SSH_OPTS, remote.ssh, `${remote.node} ${remote.repo}/src/panel/policy-cli.ts ${command} ${remote.repo}`], env]
     : [process.execPath, [CLI, command, repoRoot], { ...env, ELECTRON_RUN_AS_NODE: '1' }]
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, { env: childEnv, encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
