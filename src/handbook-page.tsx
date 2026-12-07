@@ -3,6 +3,7 @@
 // 没有任何修改入口：手册由偏好蒸馏每周写入、秘书在用户否决时追加，要改请直接改知识库里的文件。每次打开这一页都重新读。
 import { atom, Badge, Box, Button, Callout, Code, Heading, plugin, read, set, Spinner, Stack, Tab, Table, Tabs, Text } from 'orca'
 import type { OrcaNode } from 'orca'
+import { connectionBox } from './connection'
 import type { BookView, EntryView, HandbookView, SectionView } from '../../src/panel/handbook-view.ts'
 
 const loaded = atom<HandbookView | null>(null)
@@ -140,6 +141,7 @@ export function HandbookPage(): OrcaNode {
       <Stack gap="md">
         {header()}
         {failed ? <Callout tone="danger" title={failed} /> : <Spinner label="正在读取决策手册与否决清单" />}
+        {failed ? connectionBox(loadHandbook) : null}
       </Stack>
     )
   }

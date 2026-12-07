@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "decision-desk",
   "name": "决策台",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "agent-office 工作台的决策台面板：权限矩阵（每类动作三档，限范围时填字段）与运行参数（worker 并发上限、各部门唤醒间隔与在研上限），保存前校验、保存后自动 git 提交；另有只读的「手册」页浏览决策手册与否决清单。",
   "engines": {
     "orca": ">=1.4.248"
@@ -22,35 +22,22 @@
     ],
     "settings": [
       {
-        "key": "remoteSsh",
-        "title": "dev 的 SSH 目标",
+        "key": "remoteUrl",
+        "title": "dev 的地址",
         "type": "string",
         "default": "",
         "maxLength": 200,
-        "placeholder": "huanghq@100.64.0.4",
-        "description": "留空：本机模式，插件须在 agent-office 仓库的 orca-plugin/ 下以开发文件夹加载。填 user@host：经 ssh（BatchMode，复用本机已有钥匙）在那台机器上执行 policy-cli，读写、校验与 git 提交都在那边。"
-      },
-      {
-        "key": "remoteNode",
-        "title": "dev 上 node 的绝对路径",
-        "type": "string",
-        "default": "/home/huanghq/.nvm/versions/node/v24.21.0/bin/node",
-        "maxLength": 500,
-        "description": "非交互 ssh 不加载 nvm，须写绝对路径；dev 升级 node 后要改。仅远程模式使用。"
-      },
-      {
-        "key": "remoteRepo",
-        "title": "dev 上 agent-office 仓库的绝对路径",
-        "type": "string",
-        "default": "/home/huanghq/workspace/agent-office",
-        "maxLength": 500,
-        "description": "仅远程模式使用。"
+        "placeholder": "http://100.64.0.4:8792",
+        "description": "留空：本机模式，插件须在 agent-office 仓库的 orca-plugin/ 下以开发文件夹加载。填 http://主机:端口：经 tailnet 调 dev 上的面板后端（systemd 服务 agent-office-panel），读写、校验与 git 提交都在 dev 上。连接令牌在面板里粘贴，存进本插件的加密存储。"
       }
     ]
   },
   "capabilities": [
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
     }
   ]
 }

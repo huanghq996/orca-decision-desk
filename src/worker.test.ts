@@ -1,11 +1,8 @@
 // worker 的请求接口：面板以外也只能通过它保存，它同样只认校验过的配置。
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { createServer, type AddressInfo } from 'node:net'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { LIMITS_TEXT, POLICY_TEXT, tempRepo } from './test-repo'
-import { REPO, createActivate, sshOnPath, sshProgram } from './worker'
+import { LIMITS_TEXT, POLICY_TEXT, panelServer, tempRepo } from './test-repo'
+import { createActivate, TOKEN_KEY } from './worker'
 
 test('请求里带未知类别：整份拒绝，指出位置，文件与提交不变', async () => {
   const repo = tempRepo()
@@ -85,162 +82,105 @@ test('面板自己的保存不经过 bot 会话的拦截器：进程环境带 bo
   }
 })
 
-// 远程模式：PATH 前面放一个假 ssh，记下参数与 stdin，再在本机执行远端命令（相当于 dev 就是本机）。
-// 它先读完 stdin 才执行：worker 若不关 stdin（Windows 版 ssh 会因此不退出），这里会一直等到超时。
-const FAKE_SSH = `#!/bin/bash
-printf '%s\\n' "$@" > "$FAKE_SSH_LOG.args"
-cat > "$FAKE_SSH_LOG.stdin"
-if [ -n "$FAKE_SSH_FAIL" ]; then echo "ssh: connect to host dev port 22: Connection timed out" >&2; exit 255; fi
-if [ -n "$FAKE_SSH_SILENT" ]; then
-  [ "$1" = "-V" ] && { echo "OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2" >&2; exit 0; }
-  [ "$1" = "-v" ] && [ "$2" = "-E" ] && printf 'debug1: Reading configuration data\\ndebug1: socket: Invalid argument\\n' > "$3"
-  exit 255
-fi
-exec bash -c "\${@: -1}" < "$FAKE_SSH_LOG.stdin"
-`
+// 远程模式：worker 经 HTTP 调真实的面板后端（仓库的 panel-server.ts 子进程，只听 127.0.0.1），令牌在插件的加密存储里。
 
-function fakeSsh(env: Record<string, string> = {}) {
-  const bin = mkdtempSync(path.join(tmpdir(), 'ao-fake-ssh-'))
-  writeFileSync(path.join(bin, 'ssh'), FAKE_SSH, { mode: 0o755 })
-  const log = path.join(bin, 'log')
-  const saved = { PATH: process.env.PATH, FAKE_SSH_LOG: process.env.FAKE_SSH_LOG, FAKE_SSH_FAIL: process.env.FAKE_SSH_FAIL, FAKE_SSH_SILENT: process.env.FAKE_SSH_SILENT }
-  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, FAKE_SSH_LOG: log, ...env })
-  return {
-    called: () => existsSync(`${log}.args`),
-    args: () => readFileSync(`${log}.args`, 'utf8').split('\n').slice(0, -1),
-    stdin: () => readFileSync(`${log}.stdin`, 'utf8'),
-    cleanup() {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k]
-        else process.env[k] = v
-      }
-      rmSync(bin, { recursive: true, force: true })
-    },
-  }
+async function remoteWorker(settings: Record<string, string>, secrets: Record<string, string> = {}) {
+  return mountWorker({ default: createActivate('/nonexistent-local-repo') }, { host: mockHost({ settings, secrets }) })
 }
 
-/** 远程模式下远端用同一个路径找 policy-cli 与配置：临时仓库里链一个 src 到本仓库。 */
-function remoteRepo() {
+function allFields(view: { revision: string; categories: { id: string; tier: string; note: string; fields: { key: string; text: string }[] }[] }) {
+  return Object.fromEntries(view.categories.map((c) => [c.id, { tier: c.tier, note: c.note, fields: Object.fromEntries(c.fields.map((f) => [f.key, f.text])) }]))
+}
+
+test('远程模式：经 HTTP 读写，保存只在 dev 的仓库里提交 config/policy.yaml', async () => {
   const repo = tempRepo()
-  symlinkSync(path.join(REPO, 'src'), path.join(repo.root, 'src'))
-  return repo
-}
-
-const NODE = execFileSync('which', ['node'], { encoding: 'utf8' }).trim()
-
-async function remoteWorker(settings: Record<string, string>) {
-  return mountWorker({ default: createActivate('/nonexistent-local-repo') }, { host: mockHost({ settings }) })
-}
-
-test('远程模式：经 ssh 读写，参数与 stdin 正确，提交落在远端仓库', async () => {
-  const repo = remoteRepo()
-  const ssh = fakeSsh()
+  const server = await panelServer(repo.root)
   try {
-    const worker = await remoteWorker({ remoteSsh: 'huanghq@dev.example', remoteNode: NODE, remoteRepo: `${repo.root}/` })
+    const worker = await remoteWorker({ remoteUrl: `${server.url}/` }, { [TOKEN_KEY]: server.token })
     const got = await worker.request('policy.get')
     assert.ok(got.ok)
     if (!got.ok) return
-    assert.deepEqual(ssh.args(), ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'huanghq@dev.example', `${NODE} ${repo.root}/src/panel/policy-cli.ts get ${repo.root}`])
-    assert.equal(ssh.stdin(), '')
-
-    const categories = Object.fromEntries(
-      got.view.categories.map((c) => [c.id, { tier: c.tier as string, note: c.note, fields: Object.fromEntries(c.fields.map((f) => [f.key, f.text])) }]),
-    )
+    const categories = allFields(got.view)
     categories.sudo.tier = 'scoped'
-    const input = { revision: got.view.revision, categories }
-    const saved = await worker.request('policy.save', input)
+    const saved = await worker.request('policy.save', { revision: got.view.revision, categories })
     assert.ok(saved.ok)
-    assert.equal(ssh.args().at(-1), `${NODE} ${repo.root}/src/panel/policy-cli.ts save ${repo.root}`)
-    assert.deepEqual(JSON.parse(ssh.stdin()), input)
+    if (saved.ok) assert.equal(saved.view.categories.find((c) => c.id === 'sudo')!.tier, 'scoped')
     assert.equal(repo.commits(), 2)
     assert.equal(repo.git('show', '--name-only', '--format=', 'HEAD').trim(), 'config/policy.yaml')
 
+    const bad = await worker.request('policy.save', { revision: saved.ok ? saved.view.revision : '', categories: { shopping: { tier: 'auto', fields: {}, note: '' } } })
+    assert.equal(bad.ok, false)
+    assert.equal(repo.commits(), 2)
+
     const limits = await worker.request('limits.get')
     assert.ok(limits.ok)
+    const handbook = await worker.request('handbook.get')
+    assert.ok(Array.isArray(handbook.books))
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   } finally {
-    ssh.cleanup()
+    server.stop()
     repo.cleanup()
   }
 })
 
-test('远程模式：设置不合格时报错，不连接', async () => {
-  const ssh = fakeSsh()
+test('远程模式：没存令牌、令牌不对、连不上、地址格式不对，各报明确原因', async () => {
+  const repo = tempRepo()
+  const server = await panelServer(repo.root)
+  // 一个刚释放、没人监听的端口
+  const probe = createServer()
+  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r))
+  const closed = `http://127.0.0.1:${(probe.address() as AddressInfo).port}`
+  await new Promise<void>((r) => probe.close(() => r()))
   try {
-    for (const settings of [
-      { remoteSsh: 'dev; rm -rf ~', remoteNode: NODE, remoteRepo: '/home/x/agent-office' },
-      { remoteSsh: 'huanghq@dev', remoteNode: 'node', remoteRepo: '/home/x/agent-office' },
-      { remoteSsh: 'huanghq@dev', remoteNode: NODE, remoteRepo: '/home/x/agent office' },
-      { remoteSsh: 'huanghq@dev', remoteNode: NODE, remoteRepo: '/home/x/$(id)' },
-    ]) {
-      const worker = await remoteWorker(settings)
-      await assert.rejects(worker.request('policy.get'), /插件设置不对，没有连接/)
+    const cases: [Record<string, string>, Record<string, string>, RegExp][] = [
+      [{ remoteUrl: server.url }, {}, /还没设置连接令牌：在 dev 的终端运行 node ~\/workspace\/agent-office\/src\/panel\/panel-token\.ts new/],
+      [{ remoteUrl: server.url }, { [TOKEN_KEY]: `${server.token.slice(1)}x` }, /返回 HTTP 401：连接令牌不对：在 dev 上运行 node src\/panel\/panel-token\.ts new/],
+      [{ remoteUrl: closed }, { [TOKEN_KEY]: server.token }, new RegExp(`连不上 dev（${closed.replace(/[.]/g, '\\.')}）：ECONNREFUSED$`)],
+      [{ remoteUrl: 'ftp://100.64.0.4:8792' }, { [TOKEN_KEY]: server.token }, /插件设置不对，没有连接：「dev 的地址」要写成 http:\/\/主机:端口/],
+      [{ remoteUrl: 'http://100.64.0.4:8792/api' }, { [TOKEN_KEY]: server.token }, /插件设置不对/],
+      [{ remoteUrl: 'http://dev host:8792' }, { [TOKEN_KEY]: server.token }, /插件设置不对/],
+    ]
+    for (const [settings, secrets, expected] of cases) {
+      const worker = await remoteWorker(settings, secrets)
+      await assert.rejects(worker.request('policy.get'), expected)
       await worker.deactivate()
     }
-    assert.equal(ssh.called(), false)
+    assert.equal(repo.commits(), 1)
   } finally {
-    ssh.cleanup()
-  }
-})
-
-test('远程模式：ssh 连不上时报「连不上 dev」与 ssh 的原话', async () => {
-  const ssh = fakeSsh({ FAKE_SSH_FAIL: '1' })
-  try {
-    const worker = await remoteWorker({ remoteSsh: 'huanghq@dev.example', remoteNode: NODE, remoteRepo: '/home/x/agent-office' })
-    await assert.rejects(worker.request('policy.get'), /连不上 dev（huanghq@dev\.example）：ssh: connect to host dev port 22: Connection timed out/)
-    await worker.deactivate()
-  } finally {
-    ssh.cleanup()
-  }
-})
-
-test('SSH 目标留空：本机模式，不调 ssh', async () => {
-  const repo = tempRepo()
-  const ssh = fakeSsh()
-  try {
-    const worker = await mountWorker({ default: createActivate(repo.root) }, { host: mockHost({ settings: { remoteSsh: '  ' } }) })
-    const got = await worker.request('policy.get')
-    assert.ok(got.ok)
-    assert.equal(ssh.called(), false)
-    await worker.deactivate()
-  } finally {
-    ssh.cleanup()
+    server.stop()
     repo.cleanup()
   }
 })
 
-test('远程模式：ssh 以 255 退出却不说原因时，收集 ssh -V、-v -E 日志文件与环境变量带回报错', async () => {
-  const ssh = fakeSsh({ FAKE_SSH_SILENT: '1' })
-  try {
-    const worker = await remoteWorker({ remoteSsh: 'huanghq@dev.example', remoteNode: NODE, remoteRepo: '/home/x/agent-office' })
-    await assert.rejects(worker.request('policy.get'), (err: unknown) => {
-      const m = err instanceof Error ? err.message : String(err)
-      assert.match(m, /连不上 dev（huanghq@dev\.example）：ssh 没有输出任何错误。\n环境：SystemRoot.*TEMP.*PATH /)
-      assert.match(m, /\nworker 进程：linux \S+；实际调用：ssh；PATH 里的 ssh：\/tmp\/ao-fake-ssh-\w+\/ssh/)
-      assert.match(m, /\nssh -V（退出码 0）：OpenSSH_for_Windows_9\.5p1, LibreSSL 3\.8\.2\n/)
-      assert.match(m, /\nssh -v -E（退出码 255）管道输出：（没有输出）\n日志文件末尾：\ndebug1: Reading configuration data\ndebug1: socket: Invalid argument$/)
-      return true
-    })
-    const args = ssh.args()
-    assert.deepEqual([args[0], args[1], ...args.slice(3)], ['-v', '-E', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'huanghq@dev.example', 'true'])
-    assert.equal(existsSync(args[2]), false, '诊断日志读完即删')
-    await worker.deactivate()
-  } finally {
-    ssh.cleanup()
+test('连接令牌：本机模式不需要；远程模式在面板粘贴后存进加密存储，格式不对拒收', async () => {
+  const local = await mountWorker({ default: createActivate('/x') }, { host: mockHost({ settings: { remoteUrl: '  ' } }) })
+  assert.deepEqual(await local.request('connection.get'), { mode: 'local' })
+  await local.deactivate()
+
+  const host = mockHost({ settings: { remoteUrl: 'http://100.64.0.4:8792' } })
+  const worker = await mountWorker({ default: createActivate('/x') }, { host })
+  assert.deepEqual(await worker.request('connection.get'), { mode: 'remote', url: 'http://100.64.0.4:8792', hasToken: false })
+  for (const bad of ['', 'short', 'has space in the middle of token 1234567890', 'x'.repeat(201)]) {
+    const r = await worker.request('connection.setToken', { token: bad })
+    assert.equal(r.ok, false, bad)
   }
+  assert.deepEqual(await worker.request('connection.get'), { mode: 'remote', url: 'http://100.64.0.4:8792', hasToken: false })
+  const token = 'Ab3_-'.repeat(8) + 'xyz'
+  assert.deepEqual(await worker.request('connection.setToken', { token: `  ${token}\n` }), { ok: true })
+  assert.deepEqual(await worker.request('connection.get'), { mode: 'remote', url: 'http://100.64.0.4:8792', hasToken: true })
+  assert.equal(host.data().secrets[TOKEN_KEY], token)
+  await worker.deactivate()
 })
 
-test('Windows 上固定用系统自带的 OpenSSH，不按 PATH 找同名程序', () => {
-  const env = { SystemRoot: 'C:\\Windows', Path: 'C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32\\OpenSSH' }
-  const files = new Set(['C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'C:\\Program Files\\Git\\usr\\bin\\ssh.exe'])
-  const exists = (p: string) => files.has(p)
-  assert.equal(sshProgram('win32', env, exists), 'C:\\Windows\\System32\\OpenSSH\\ssh.exe')
-  // 32 位进程里 System32 被重定向，Sysnative 才是真的 System32
-  files.add('C:\\Windows\\Sysnative\\OpenSSH\\ssh.exe')
-  assert.equal(sshProgram('win32', env, exists), 'C:\\Windows\\Sysnative\\OpenSSH\\ssh.exe')
-  // 环境变量名大小写不敏感；系统里没装 OpenSSH 时退回按 PATH 找
-  assert.equal(sshProgram('win32', { SYSTEMROOT: 'D:\\Win' }, () => false), 'ssh')
-  assert.equal(sshProgram('linux', env, exists), 'ssh')
-  assert.deepEqual(sshOnPath('win32', env, exists), ['C:\\Program Files\\Git\\usr\\bin\\ssh.exe', 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'])
+test('地址留空：本机模式，起子进程读本机仓库', async () => {
+  const repo = tempRepo()
+  try {
+    const worker = await mountWorker({ default: createActivate(repo.root) }, { host: mockHost({ settings: { remoteUrl: '' } }) })
+    const got = await worker.request('policy.get')
+    assert.ok(got.ok)
+    await worker.deactivate()
+  } finally {
+    repo.cleanup()
+  }
 })

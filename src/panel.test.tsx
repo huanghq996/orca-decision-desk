@@ -1,7 +1,7 @@
 // `orca plugin test orca-plugin` 跑。面板 → 真 worker → 临时 agent-office 仓库（配置文件 + git），不碰真实配置。
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import * as panel from './panel'
-import { POLICY_TEXT, tempRepo } from './test-repo'
+import { panelServer, POLICY_TEXT, tempRepo } from './test-repo'
 import { createActivate } from './worker'
 
 let worker: Awaited<ReturnType<typeof mountWorker>>
@@ -194,6 +194,41 @@ test('读取失败（如连不上 dev）：权限页与运行参数页都给「�
     assert.equal(view.find({ text: /读取失败/ }), null)
     await view.unmount()
   } finally {
+    repo.cleanup()
+  }
+})
+
+test('远程模式还没令牌：读取失败处出现「连接令牌」输入，粘贴保存后重新读取成功', async () => {
+  const repo = tempRepo()
+  const server = await panelServer(repo.root)
+  try {
+    worker = await mountWorker({ default: createActivate('/nonexistent') }, { host: mockHost({ settings: { remoteUrl: server.url } }) })
+    const host = mockHost({
+      requests: {
+        'policy.get': () => worker.request('policy.get'),
+        'limits.get': () => worker.request('limits.get'),
+        'connection.get': () => worker.request('connection.get'),
+        'connection.setToken': (input) => worker.request('connection.setToken', input),
+      },
+    })
+    const view = await mount(panel, { host })
+    assert.ok(view.find({ text: /读取失败：还没设置连接令牌/ }))
+    assert.ok(view.find({ text: `连接 ${server.url}，令牌还没设置` }))
+    assert.equal(view.find({ type: 'Button', text: '保存令牌' })?.disabled, true)
+
+    await view.type({ type: 'Input', label: '连接令牌' }, 'short')
+    await view.press({ type: 'Button', text: '保存令牌' })
+    assert.ok(view.find({ text: /令牌格式不对/ }))
+    assert.ok(view.find({ text: /读取失败/ }))
+
+    await view.type({ type: 'Input', label: '连接令牌' }, server.token, { replace: true })
+    await view.press({ type: 'Button', text: '保存令牌' })
+    assert.equal(view.find({ text: /读取失败/ }), null)
+    assert.ok(view.find({ type: 'Heading', text: '决策台 · 权限' }))
+    assert.ok(view.find({ testId: 'delete.tier.scoped' }))
+    await view.unmount()
+  } finally {
+    server.stop()
     repo.cleanup()
   }
 })

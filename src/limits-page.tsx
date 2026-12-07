@@ -2,6 +2,7 @@
 // 面板只管展示与编辑；转数字、校验、写文件与 git 提交都在 worker。
 import { atom, Badge, Box, Button, Callout, Heading, Input, plugin, read, set, Spinner, Stack, Text, update } from 'orca'
 import type { OrcaNode } from 'orca'
+import { connectionBox } from './connection'
 import type { DepartmentEdit, LimitsIssue, LimitsLoadResult, LimitsView } from '../../src/panel/limits-view.ts'
 
 type Draft = { maxWorkers: string; departments: Record<string, DepartmentEdit> }
@@ -136,6 +137,7 @@ export function LimitsPage(): OrcaNode {
             重新载入
           </Button>
         ) : null}
+        {saveProblem ? connectionBox(loadLimits) : null}
       </Stack>
     )
   }

@@ -3,6 +3,9 @@ import type { HandbookView } from '../../src/panel/handbook-view.ts'
 import type { LimitsLoadResult, LimitsSaveInput, LimitsSaveResult } from '../../src/panel/limits-view.ts'
 import type { LoadResult, SaveInput, SaveResult } from '../../src/panel/policy-view.ts'
 
+/** 面板与 dev 的连接方式：本机子进程，或经 HTTP 连 dev 上的 panel-server.ts（是否已存连接令牌）。 */
+export type Connection = { mode: 'local' } | { mode: 'remote'; url: string; hasToken: boolean }
+
 declare module 'orca' {
   interface PluginRequests {
     /** 读权限配置，转成面板视图；配置坏了时给出问题与出错位置。 */
@@ -15,5 +18,9 @@ declare module 'orca' {
     'limits.save': { input: LimitsSaveInput; output: LimitsSaveResult }
     /** 只读：知识库里的决策手册与否决清单，按领域分节。 */
     'handbook.get': { output: HandbookView }
+    /** 当前连接方式；远程模式下面板读取失败时据此显示「连接令牌」输入框。 */
+    'connection.get': { output: Connection }
+    /** 把连接令牌存进本插件的加密存储（secrets:own）。 */
+    'connection.setToken': { input: { token: string }; output: { ok: true } | { ok: false; error: string } }
   }
 }

@@ -4,6 +4,7 @@
 import { atom, Badge, Box, Button, Callout, Heading, Input, plugin, read, set, Spinner, Stack, Tab, Tabs, Text, Toolbar, update } from 'orca'
 import type { OrcaNode, Tone } from 'orca'
 import type { CategoryView, FieldView, LoadResult, PolicyIssue, PolicyView, TierId } from '../../src/panel/policy-view.ts'
+import { connectionBox, loadConnection } from './connection'
 import { HandbookPage, loadHandbook } from './handbook-page'
 import { LimitsPage, loadLimits } from './limits-page'
 
@@ -90,6 +91,7 @@ function edit(id: string, change: (c: DraftCategory) => DraftCategory, key: stri
 export function setup(): void {
   void load()
   void loadLimits()
+  void loadConnection()
 }
 
 function header(): OrcaNode {
@@ -214,6 +216,7 @@ function PolicyPage(): OrcaNode {
             重新载入
           </Button>
         ) : null}
+        {saveProblem ? connectionBox(load) : null}
       </Stack>
     )
   }
