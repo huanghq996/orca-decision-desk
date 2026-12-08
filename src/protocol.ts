@@ -21,8 +21,8 @@ declare module 'orca' {
     'handbook.get': { output: HandbookView }
     /** 只读：支线（跨 bot、跨对话的话题）；dev 上按 Orca 现状推算状态与最近活动后返回。 */
     'threads.get': { output: ThreadsView }
-    /** 在主区域打开宽的「支线」标签页：找到 agent-office 的工作区，在其中打开 docs/threads.threads（由本插件的自定义编辑器渲染）。 */
-    'threads.openTab': { output: { ok: true; workspace: string } | { ok: false; error: string } }
+    /** 支线 web 页（dev 上 panel-server 的 /threads）的地址；带连接令牌的 #token= 片段，浏览器第一次打开时存下并抹掉。本机模式没有 web 页。 */
+    'threads.webUrl': { output: { ok: true; url: string; shown: string } | { ok: false; error: string } }
     /** 当前连接方式；远程模式下面板读取失败时据此显示「连接令牌」输入框。 */
     'connection.get': { output: Connection }
     /** 把连接令牌存进本插件的加密存储（secrets:own）。 */

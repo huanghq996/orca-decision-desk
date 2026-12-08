@@ -21,55 +21,6 @@ const CLI = path.join(REPO, 'src', 'panel', 'policy-cli.ts')
 type Command = 'get' | 'save' | 'limits-get' | 'limits-save' | 'handbook-get' | 'threads-get'
 
 export const TOKEN_KEY = 'panelToken'
-/** 「支线」标签页打开的文件：agent-office 仓库里提交的一个占位文件，本插件的自定义编辑器（扩展名 .threads）接管它，内容不用。 */
-export const THREADS_FILE = 'docs/threads.threads'
-
-export interface WorkspaceRow {
-  id: string
-  name: string
-  project?: string | null
-  projectId?: string | null
-  path: string
-  branch: string | null
-  hostId?: string | null
-}
-
-export interface ProjectRow {
-  id: string
-  name: string
-  path: string
-  hostId?: string | null
-}
-
-/** agent-office 在 Orca 里的 repo id（远程主机 100.64.0.4 上的 main 检出）；Orca 的 worktree id 里带 repo id。名称、路径对不上时的兜底。 */
-const REPO_ID = 'eb9255bb-71f1-4940-bb17-fd6de472fad2'
-const NAME = /agent-office/i
-
-/**
- * 找 agent-office 的工作区。远程主机（ssh / runtime）上的检出，Orca 给的字段不一定齐，所以名称、项目名、路径、id、所属项目（project.list 里
- * 名字或路径带 agent-office 的项目 id）任一对上就算；排序：main 分支在前（占位文件已合入），其次当前聚焦的，最后其余。
- */
-export function candidateWorkspaces(all: WorkspaceRow[], focusedId: string | undefined, projects: ProjectRow[] = []): WorkspaceRow[] {
-  const projectIds = new Set(projects.filter((p) => NAME.test(p.name) || NAME.test(p.path) || p.id.includes(REPO_ID)).map((p) => p.id))
-  const mine = (w: WorkspaceRow): boolean =>
-    [w.name, w.project, w.path, w.id, w.projectId].some((x) => typeof x === 'string' && (NAME.test(x) || x.includes(REPO_ID))) || (!!w.projectId && projectIds.has(w.projectId))
-  const rank = (w: WorkspaceRow): number => (w.branch === 'main' ? 0 : w.id === focusedId ? 1 : 2)
-  return all.filter(mine).sort((a, b) => rank(a) - rank(b))
-}
-
-/** 找不到时写进报错：插件看到了哪些工作区与项目（名称、路径、主机），方便排查。 */
-export function describeSeen(all: WorkspaceRow[], projects: ProjectRow[], truncated: boolean, focusedId: string | undefined): string {
-  const ws = all.slice(0, 20).map((w) => `${w.name}｜${w.path}｜${w.hostId ?? '无主机'}｜项目 ${w.project ?? w.projectId ?? '无'}${w.branch ? `｜${w.branch}` : ''}`)
-  const ps = projects.slice(0, 10).map((p) => `${p.name}｜${p.path}｜${p.hostId ?? '无主机'}`)
-  return [
-    `插件看到 ${all.length} 个工作区${truncated ? '（列表被截断，可能不全）' : ''}${all.length > 20 ? '，前 20 个：' : '：'}`,
-    ...ws,
-    `项目 ${projects.length} 个${projects.length > 10 ? '，前 10 个' : ''}：${ps.length ? '' : '（无）'}`,
-    ...ps,
-    `当前聚焦的工作区：${focusedId ?? '无'}`,
-  ].join('\n')
-}
-
 const URL_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,200}$/
 
@@ -143,30 +94,12 @@ export function createActivate(repoRoot: string): (orca: OrcaWorkerApi) => void 
     orca.panels.handle('limits.save', (input) => run<LimitsSaveResult>('limits-save', input))
     orca.panels.handle('handbook.get', () => run<HandbookView>('handbook-get'))
     orca.panels.handle('threads.get', () => run<ThreadsView>('threads-get'))
-    orca.panels.handle('threads.openTab', async () => {
-      const listed = await orca.host.call('workspace.list')
-      const projects = await orca.host.call('project.list').then((r) => r.projects, () => [] as ProjectRow[])
-      const context = await orca.host.call('workspace.readContext')
-      const focused = context?.workspaceId
-      let candidates = candidateWorkspaces(listed.workspaces, focused, projects)
-      // 列表里没有 agent-office（远程检出可能不在列表里）：最后试当前聚焦的工作区，它不对就是打不开，报错里带上看到的东西
-      const fallback = !candidates.length && focused
-      if (fallback) candidates = [{ id: focused, name: context?.displayName ?? focused, path: '', branch: context?.branch ?? null }]
-      if (!candidates.length) {
-        return { ok: false as const, error: `在 Orca 里找不到 agent-office 的工作区（名称、路径、id、所属项目都没对上）。\n${describeSeen(listed.workspaces, projects, listed.truncated, focused)}` }
-      }
-      const errors: string[] = []
-      for (const w of candidates) {
-        try {
-          await orca.host.call('workspace.open', { workspaceId: w.id })
-          await orca.host.call('editor.open', { workspaceId: w.id, path: THREADS_FILE })
-          return { ok: true as const, workspace: w.name }
-        } catch (err) {
-          errors.push(`${w.name}：${err instanceof Error ? err.message : String(err)}`)
-        }
-      }
-      const seen = fallback ? `\n列表里没有 agent-office，试了当前聚焦的工作区。\n${describeSeen(listed.workspaces, projects, listed.truncated, focused)}` : ''
-      return { ok: false as const, error: `没能打开 ${THREADS_FILE}（该文件在 agent-office 的 main 分支里，旧工作区可能还没有）：${errors.join('；')}${seen}` }
+    orca.panels.handle('threads.webUrl', async () => {
+      const url = await readRemoteUrl(orca)
+      if (!url) return { ok: false as const, error: '本机模式没有支线 web 页：它由 dev 上的面板服务提供，先在插件设置里填「dev 的地址」' }
+      const t = await token()
+      const shown = `${url}/threads`
+      return { ok: true as const, url: t ? `${shown}#token=${t}` : shown, shown }
     })
     orca.panels.handle('connection.get', async (): Promise<Connection> => {
       const url = await readRemoteUrl(orca).catch(() => null)

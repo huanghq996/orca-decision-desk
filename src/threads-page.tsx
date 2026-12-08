@@ -1,18 +1,17 @@
-// 决策台的「支线」页：右侧窄栏里只放概览（各状态条数、要你管的几条）和打开宽标签页的入口。
-// 完整的支线视图（搜索、过滤、排序、分组、展开对话与 item）在主区域的标签页里，见 threads-editor.ts：这一栏放不下。
-import { atom, Badge, Box, Button, Callout, Heading, plugin, read, set, Spinner, Stack, Text } from 'orca'
+// 决策台的「支线」页：右侧窄栏里只放概览（各状态条数、要你管的几条）和「在浏览器打开」的链接。
+// 完整的支线视图（搜索、过滤、排序、分组、展开对话与 item）是 dev 上面板服务的 web 页（/threads），在浏览器里打开：这一栏放不下，Orca 插件也开不了独立窗口。
+import { atom, Badge, Box, Button, Callout, Heading, Link, plugin, read, set, Spinner, Stack, Text } from 'orca'
 import type { OrcaNode } from 'orca'
 import type { ThreadsView } from '../../src/panel/threads-view.ts'
 import { connectionBox } from './connection'
 
 const loaded = atom<ThreadsView | null>(null)
 const problem = atom<string | null>(null)
-/** 最近一次「打开宽页」的结果：ok 时是成功说明，否则是报错（可能多行：插件看到了哪些工作区） */
-const status = atom<{ ok: boolean; text: string } | null>(null)
 const busy = atom(false)
-const opening = atom(false)
 /** 最近一次读取完成的时间：每次按「重新载入」都会变，让用户看得出按钮起了作用 */
 const loadedAt = atom<string | null>(null)
+/** web 页地址：href 带连接令牌片段，shown 是给人看的（不带令牌）；本机模式没有 */
+const web = atom<{ ok: true; url: string; shown: string } | { ok: false; error: string } | null>(null)
 
 const clock = (): string => new Date().toLocaleTimeString('zh-CN', { hour12: false })
 
@@ -23,6 +22,7 @@ const SHOWN = 6
 export async function loadThreads(): Promise<void> {
   set(busy, true)
   try {
+    set(web, await plugin.request('threads.webUrl'))
     set(loaded, await plugin.request('threads.get'))
     set(problem, null)
     set(loadedAt, clock())
@@ -33,23 +33,18 @@ export async function loadThreads(): Promise<void> {
   }
 }
 
-async function openTab(): Promise<void> {
-  set(opening, true)
-  set(status, null)
-  try {
-    const r = await plugin.request('threads.openTab')
-    set(status, r.ok ? { ok: true, text: `${clock()} 已在「${r.workspace}」工作区的主区域打开支线页` } : { ok: false, text: `${clock()} ${r.error}` })
-  } catch (err) {
-    set(status, { ok: false, text: `${clock()} 打开失败：${err instanceof Error ? err.message : String(err)}` })
-  } finally {
-    set(opening, false)
-  }
-}
-
 export function ThreadsPage(): OrcaNode {
   const view = read(loaded)
   const failed = read(problem)
-  const note = read(status)
+  const w = read(web)
+  const link = w?.ok ? (
+    <Box gap="xs">
+      <Link href={w.url}>在浏览器打开支线页（宽，可搜索过滤排序）</Link>
+      <Text muted size="xs">{`${w.shown} · 第一次打开时 Orca 会问是否允许打开这个地址`}</Text>
+    </Box>
+  ) : w ? (
+    <Text muted size="xs">{w.error}</Text>
+  ) : null
   const head = (
     <Stack gap="xs">
       <Box direction="row" wrap justify="between" align="center" gap="sm">
@@ -61,19 +56,7 @@ export function ThreadsPage(): OrcaNode {
       <Text muted size="sm">
         把对话里的话题归并成支线（一条支线可跨多个 bot、多个对话）：一句话主题、状态、最近活动。由 Hermes 维护，这里只看。
       </Text>
-      <Button icon="open-external" disabled={read(opening)} onPress={openTab}>
-        {read(opening) ? '正在打开…' : '在主区域打开支线页（宽）'}
-      </Button>
-      {note ? (
-        <Box gap="xs" padding="sm" border radius="md">
-          {note.text.split('\n').map((line, i) => (
-            <Text key={`status.${i}`} size="xs" tone={note.ok ? undefined : 'danger'}>
-              {line}
-            </Text>
-          ))}
-        </Box>
-      ) : null}
-      {read(loadedAt) ? <Text muted size="xs">{`${read(busy) ? '正在读取…（上次' : '已读取'} ${read(loadedAt)}${read(busy) ? '）' : ''}`}</Text> : null}
+      {link}
     </Stack>
   )
   if (!view) {
@@ -119,6 +102,7 @@ export function ThreadsPage(): OrcaNode {
         <Text muted size="sm">现在没有要你管的支线。</Text>
       )}
       <Text muted size="xs">{`共 ${view.threads.length} 条支线。`}</Text>
+      {read(loadedAt) ? <Text muted size="xs">{`已读取 ${read(loadedAt)}`}</Text> : null}
     </Stack>
   )
 }

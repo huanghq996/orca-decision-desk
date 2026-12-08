@@ -6,12 +6,13 @@ Orca 右侧栏的「决策台」面板，四页：
 - 「运行参数」：全局 worker 并发上限、各部门的唤醒间隔与在研方向上限（`config/limits.yaml`）。部门唤醒的 precheck（`src/precheck.ts`）每次都重新读这个文件，保存后不需要重启任何东西。
 - 「手册」：只读浏览知识库 `~/workspace/ai-knowledge/10-User/` 的决策手册与否决清单（bot 判断「如果是用户会怎么做」的依据）。两份手册各一个标签，按领域分节列成表；选一行看规则全文、每次出现的原话 / 行为、日期、来源与「⚠」标注（已推翻、回写自用户否决等）。没有编辑入口：手册由偏好蒸馏每周写入、秘书在用户否决自主决定时用 `src/veto.ts` 追加。每次切到这一页都重新读。
 
-- 「支线」：把对话里的话题归并成支线（一条可跨多个 bot、多个对话），由 Hermes 用 `src/threads.ts` 维护（数据在 `logs/threads/`，事件日志 `logs/threads.jsonl`）。右栏这一页只放概览（各状态条数、要你管的几条）和「在主区域打开支线页（宽）」按钮；完整视图是主区域的标签页：自定义编辑器 `src/threads-editor.ts` 接管 `docs/threads.threads`（仓库里提交的占位文件），按钮经 worker 的 `threads.openTab` 找 agent-office 的工作区、`workspace.open` + `editor.open` 打开它。找法（0.4.1 放宽，远程主机上的检出字段不一定齐）：工作区的名称、项目名、路径、id、所属项目（`project.list` 里名字或路径带 agent-office 的项目 id）任一对上；排序 main 分支优先、其次当前聚焦的；列表里一个都没有时试当前聚焦的工作区；都不行，报错里列出插件看到的工作区（名称、路径、主机、项目）与项目。按钮按下后有「正在打开…」、结果带时间；「重新载入」后显示「已读取 时间」。页面有状态 chip 计数过滤、搜索、按部门 / bot / 最近活动过滤、排序、分组（按部门 / 按 bot / 不分组），每行可展开看对话与 item；每分钟和切回标签页时重新读。只读。
-  - 为什么是标签页不是独立窗口：Orca 插件接口没有开独立窗口的方法（面板只能在右侧栏，自定义编辑器只能在编辑器标签页里）；标签页在主区域，宽度够。标签页属于某个工作区，切到别的工作区就看不到，再点一次按钮即可。
-  - 「跳到对话」做不到：插件接口没有打开 bot 对话的方法（`host` 只有 workspace / terminal / editor 等），所以每个对话旁是「复制对话 id」，到 Orca 的 bot 页按标题或 id 找。
+- 「支线」：把对话里的话题归并成支线（一条可跨多个 bot、多个对话），由 Hermes 用 `src/threads.ts` 维护（数据在 `logs/threads/`，事件日志 `logs/threads.jsonl`）。右栏这一页只放概览（各状态条数、要你管的几条）和「在浏览器打开支线页」链接；完整视图（状态 chip 过滤、搜索、按部门 / bot / 最近活动过滤、排序、分组、展开对话与 item、复制对话 id）是 dev 上面板服务（`agent-office-panel`）的 web 页 `http://100.64.0.4:8792/threads`，在 GS-PC 的浏览器里打开，只读，每分钟自动刷新。
+  - 链接由 worker 的 `threads.webUrl` 生成，带 `#token=<连接令牌>` 片段（URL 片段不发给服务器）：浏览器第一次打开时存进该站点的 localStorage 并从地址栏抹掉；之后直接开 `http://100.64.0.4:8792/threads` 即可，令牌换了（panel-token.ts new）再从插件里点一次链接。第一次点链接时 Orca 会问是否允许打开这个地址。
+  - 为什么是 web 页：Orca 插件接口没有独立窗口（面板只能在右栏）；0.4.0 / 0.4.1 做过主区域的宽标签页（自定义编辑器），0.4.2 起去掉，权限也退回不含 workspace 读写。
+  - 「跳到对话」做不到：Orca 没有打开某个 bot 对话的链接（运行时里只有 `orca://pair`），所以每个对话旁是 bot 名、标题和「复制对话 id」。
   - 状态自动推算在 dev 上做（读 `orca bot chats --all`、`orca bot item list`）：item 有 needs-you -> 等你；「部门在做」超过 24 小时没动静 -> 卡住；item 被用户直接标完成而问题没答 -> 警示。
-- `src/panel.tsx`：面板与「权限」页；`src/threads-page.tsx`：右栏「支线」页；`src/threads-core.ts`：支线页的过滤 / 排序 / 分组 / HTML 生成（纯函数，可在 Node 测）；`src/limits-page.tsx`：「运行参数」页；`src/handbook-page.tsx`：「手册」页。只管展示与编辑。
-- `src/worker.ts`：trusted-worker（独立 Node 进程，带你的账号权限）。Orca 插件只能 import 自己目录里的文件，读写配置的逻辑都在 agent-office 仓库（`src/panel/commands.ts`）：读 `config/policy.yaml` / `config/limits.yaml`、校验、写回（保留注释）、`git commit` 只提交改动的那一个文件；读手册（只读）；读支线（只读，经 `src/threads/activity.ts` 的 refresh 按 Orca 现状推算并落盘）。判定逻辑只有仓库里那一份。`src/connection.tsx`：远程模式下读取失败时的「连接令牌」输入。
+- `src/panel.tsx`：面板与「权限」页；`src/threads-page.tsx`：右栏「支线」页（web 页的前端在仓库 `src/panel/threads-web/`，由面板服务发出）；`src/limits-page.tsx`：「运行参数」页；`src/handbook-page.tsx`：「手册」页。只管展示与编辑。
+- `src/worker.ts`：trusted-worker（独立 Node 进程，带你的账号权限）。Orca 插件只能 import 自己目录里的文件，读写配置的逻辑都在 agent-office 仓库（`src/panel/commands.ts`）：读 `config/policy.yaml` / `config/limits.yaml`、校验、写回（保留注释）、`git commit` 只提交改动的那一个文件；读手册（只读）；读支线（只读，经 `src/threads/activity.ts` 的 refresh 按 Orca 现状推算并落盘）；`threads.webUrl` 给出 web 页地址。判定逻辑只有仓库里那一份。`src/connection.tsx`：远程模式下读取失败时的「连接令牌」输入。
 - 两种运行方式，由插件设置「dev 的地址」（`remoteUrl`）决定：
   - **留空（本机模式）**：worker 起子进程跑仓库的 `src/panel/policy-cli.ts`。插件必须留在 agent-office 仓库的 `orca-plugin/` 下、在仓库所在机器的 Orca 里以开发文件夹加载。
   - **填 `http://主机:端口`（远程模式）**：worker 经 HTTP 调 dev 上的面板后端 `src/panel/panel-server.ts`（`POST /api/<操作>`，`Authorization: Bearer <令牌>`），读写、校验、git 提交都在 dev 上。连接令牌存在插件的加密存储（`secrets:own`）；dev 上只存它的 sha256（`~/.config/agent-office/panel-token.sha256`），因为 bot 与你同账号跑在 dev 上，存明文就能被 bot 读去绕过面板。

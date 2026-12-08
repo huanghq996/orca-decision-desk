@@ -1,6 +1,6 @@
 // 「决策台」侧栏面板，四页：「权限」每类动作一行，三档切换，字段带硬 / 软标签（布局参照用户截图）；「运行参数」见 limits-page.tsx；
 // 「手册」只读浏览决策手册与否决清单，见 handbook-page.tsx（每次切到这一页都重新读）；
-// 「支线」是概览加打开主区域宽标签页的入口，见 threads-page.tsx。
+// 「支线」是概览加「在浏览器打开」web 页的链接，见 threads-page.tsx。
 // 面板只管展示与编辑；文本解析、判定核心校验、写文件与 git 提交都在 worker。
 import { atom, Badge, Box, Button, Callout, Heading, Input, plugin, read, set, Spinner, Stack, Tab, Tabs, Text, Toolbar, update } from 'orca'
 import type { OrcaNode, Tone } from 'orca'
