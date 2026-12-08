@@ -7,8 +7,14 @@ import { connectionBox } from './connection'
 
 const loaded = atom<ThreadsView | null>(null)
 const problem = atom<string | null>(null)
-const status = atom<string | null>(null)
+/** 最近一次「打开宽页」的结果：ok 时是成功说明，否则是报错（可能多行：插件看到了哪些工作区） */
+const status = atom<{ ok: boolean; text: string } | null>(null)
 const busy = atom(false)
+const opening = atom(false)
+/** 最近一次读取完成的时间：每次按「重新载入」都会变，让用户看得出按钮起了作用 */
+const loadedAt = atom<string | null>(null)
+
+const clock = (): string => new Date().toLocaleTimeString('zh-CN', { hour12: false })
 
 const NAMES = { user: '等你', stuck: '卡住', dept: '部门在做', watch: '观察中', routine: '例行', done: '完成' } as const
 const TONES = { user: 'warning', stuck: 'danger', dept: 'accent', watch: 'neutral', routine: 'neutral', done: 'success' } as const
@@ -19,6 +25,7 @@ export async function loadThreads(): Promise<void> {
   try {
     set(loaded, await plugin.request('threads.get'))
     set(problem, null)
+    set(loadedAt, clock())
   } catch (err) {
     set(problem, `读取失败：${err instanceof Error ? err.message : String(err)}`)
   } finally {
@@ -27,12 +34,15 @@ export async function loadThreads(): Promise<void> {
 }
 
 async function openTab(): Promise<void> {
+  set(opening, true)
   set(status, null)
   try {
     const r = await plugin.request('threads.openTab')
-    set(status, r.ok ? `已在「${r.workspace}」工作区的主区域打开支线页` : r.error)
+    set(status, r.ok ? { ok: true, text: `${clock()} 已在「${r.workspace}」工作区的主区域打开支线页` } : { ok: false, text: `${clock()} ${r.error}` })
   } catch (err) {
-    set(status, `打开失败：${err instanceof Error ? err.message : String(err)}`)
+    set(status, { ok: false, text: `${clock()} 打开失败：${err instanceof Error ? err.message : String(err)}` })
+  } finally {
+    set(opening, false)
   }
 }
 
@@ -51,10 +61,19 @@ export function ThreadsPage(): OrcaNode {
       <Text muted size="sm">
         把对话里的话题归并成支线（一条支线可跨多个 bot、多个对话）：一句话主题、状态、最近活动。由 Hermes 维护，这里只看。
       </Text>
-      <Button icon="open-external" onPress={openTab}>
-        在主区域打开支线页（宽）
+      <Button icon="open-external" disabled={read(opening)} onPress={openTab}>
+        {read(opening) ? '正在打开…' : '在主区域打开支线页（宽）'}
       </Button>
-      {note ? <Text size="xs" tone={note.startsWith('已在') ? undefined : 'danger'}>{note}</Text> : null}
+      {note ? (
+        <Box gap="xs" padding="sm" border radius="md">
+          {note.text.split('\n').map((line, i) => (
+            <Text key={`status.${i}`} size="xs" tone={note.ok ? undefined : 'danger'}>
+              {line}
+            </Text>
+          ))}
+        </Box>
+      ) : null}
+      {read(loadedAt) ? <Text muted size="xs">{`${read(busy) ? '正在读取…（上次' : '已读取'} ${read(loadedAt)}${read(busy) ? '）' : ''}`}</Text> : null}
     </Stack>
   )
   if (!view) {

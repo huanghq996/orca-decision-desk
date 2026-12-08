@@ -136,6 +136,7 @@ test('threads.openTab：先显示 agent-office 的 main 工作区，再在其中
   const host = mockHost({
     results: {
       'workspace.list': { workspaces: WORKSPACES, truncated: false },
+      'project.list': { projects: [], truncated: false },
       'workspace.readContext': { workspaceId: 'w-ao-old', branch: 'x', displayName: 'x', terminals: [] },
       'workspace.open': { opened: true },
       'editor.open': { opened: true },
@@ -156,6 +157,7 @@ test('threads.openTab：main 里打不开就试下一个工作区；全不行则
   const host = mockHost({
     results: {
       'workspace.list': { workspaces: WORKSPACES, truncated: false },
+      'project.list': { projects: [], truncated: false },
       'workspace.readContext': null,
       'workspace.open': { opened: true },
       'editor.open': (p: { workspaceId: string }) => {
@@ -171,7 +173,7 @@ test('threads.openTab：main 里打不开就试下一个工作区；全不行则
   await worker.deactivate()
 
   const failing = mockHost({
-    results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'workspace.readContext': null, 'workspace.open': { opened: true }, 'editor.open': () => { throw hostError('action_failed', '文件不存在') } },
+    results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'project.list': { projects: [], truncated: false }, 'workspace.readContext': null, 'workspace.open': { opened: true }, 'editor.open': () => { throw hostError('action_failed', '文件不存在') } },
   })
   const w2 = await mountWorker({ default: createActivate('/不存在的仓库') }, { host: failing })
   const bad = await w2.request('threads.openTab')
@@ -179,11 +181,16 @@ test('threads.openTab：main 里打不开就试下一个工作区；全不行则
   if (!bad.ok) assert.match(bad.error, /没能打开 docs\/threads\.threads.*agent-office：文件不存在/)
   await w2.deactivate()
 
-  const empty = mockHost({ results: { 'workspace.list': { workspaces: WORKSPACES.slice(0, 1), truncated: false }, 'workspace.readContext': null } })
+  const empty = mockHost({ results: { 'workspace.list': { workspaces: WORKSPACES.slice(0, 1), truncated: false }, 'project.list': { projects: [{ id: 'p1', name: 'other', kind: 'git', hostId: null, path: '/home/u/other' }], truncated: false }, 'workspace.readContext': null } })
   const w3 = await mountWorker({ default: createActivate('/不存在的仓库') }, { host: empty })
   const none = await w3.request('threads.openTab')
   assert.equal(none.ok, false)
-  if (!none.ok) assert.match(none.error, /找不到 agent-office 的工作区/)
+  if (!none.ok) {
+    assert.match(none.error, /找不到 agent-office 的工作区/)
+    assert.match(none.error, /插件看到 1 个工作区/)
+    assert.match(none.error, /other｜\/home\/u\/other｜无主机｜项目 other｜main/)
+    assert.match(none.error, /项目 1 个/)
+  }
   await w3.deactivate()
 })
 
@@ -214,7 +221,8 @@ test('面板第四页「支线」：各状态条数、要你管的几条（等�
     assert.deepEqual(view.findAll({ type: 'Input' }), [])
     await view.press({ type: 'Button', text: '在主区域打开支线页（宽）' })
     assert.equal(opened.length, 1)
-    assert.ok(view.find({ text: '已在「agent-office」工作区的主区域打开支线页' }))
+    assert.ok(view.find({ text: /^\d\d:\d\d:\d\d 已在「agent-office」工作区的主区域打开支线页$/ }))
+    assert.ok(view.find({ text: /^已读取 \d\d:\d\d:\d\d$/ }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     await view.unmount()
@@ -237,6 +245,34 @@ test('面板「支线」页：打不开时显示原因；读取失败时显示�
   await view.select({ type: 'Tabs', label: '决策台' }, 'threads')
   assert.ok(view.find({ type: 'Callout', label: /读取失败：.*dev 连不上/ }))
   await view.press({ type: 'Button', text: '在主区域打开支线页（宽）' })
-  assert.ok(view.find({ text: '在 Orca 里找不到 agent-office 的工作区' }))
+  assert.ok(view.find({ text: /在 Orca 里找不到 agent-office 的工作区/ }))
   await view.unmount()
+})
+
+test('远程工作区：名称、项目名、路径都不带 agent-office 时，凭 project.list 的项目 id、或 id 里的 repo id 也能找到；找不到时退到当前聚焦的工作区', async () => {
+  const REPO = 'eb9255bb-71f1-4940-bb17-fd6de472fad2'
+  const remote = { kind: 'worktree' as const, id: `${REPO}::/srv/x`, name: 'main', project: null, projectId: 'identity:abc', path: '/srv/x', branch: 'main', hostId: 'runtime:dev' }
+  const byProject = { kind: 'worktree' as const, id: 'w-zzz', name: 'main', project: null, projectId: 'p-ao', path: '/srv/y', branch: 'main', hostId: 'runtime:dev' }
+  assert.deepEqual(candidateWorkspaces([remote], undefined).map((w) => w.id), [remote.id])
+  assert.deepEqual(candidateWorkspaces([byProject], undefined).map((w) => w.id), [])
+  assert.deepEqual(candidateWorkspaces([byProject], undefined, [{ id: 'p-ao', name: 'Agent-Office', path: '/srv', hostId: 'runtime:dev' }]).map((w) => w.id), ['w-zzz'])
+
+  // 列表里完全没有：试当前聚焦的工作区
+  const calls: string[] = []
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [], truncated: false },
+      'project.list': { projects: [], truncated: false },
+      'workspace.readContext': { workspaceId: 'w-focused', branch: 'main', displayName: 'main', terminals: [] },
+      'workspace.open': { opened: true },
+      'editor.open': (p: { workspaceId: string }) => {
+        calls.push(p.workspaceId)
+        return { opened: true }
+      },
+    },
+  })
+  const worker = await mountWorker({ default: createActivate('/不存在的仓库') }, { host })
+  assert.deepEqual(await worker.request('threads.openTab'), { ok: true, workspace: 'main' })
+  assert.deepEqual(calls, ['w-focused'])
+  await worker.deactivate()
 })
