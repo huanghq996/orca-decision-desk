@@ -1,4 +1,4 @@
-// 测试夹具：临时的 agent-office 仓库，只有 config/policy.yaml 与 config/limits.yaml（取自本仓库），已提交一次。
+// 测试夹具：临时的 agent-office 仓库，预置固定策略与运行参数，已提交一次。
 // 插件测试只能 import 插件目录里的文件，所以不复用仓库 test/helpers.ts 的同名夹具。
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { REPO } from './worker'
 
-export const POLICY_TEXT = readFileSync(path.join(REPO, 'config', 'policy.yaml'), 'utf8')
+export const POLICY_TEXT = readFileSync(path.join(REPO, 'test', 'fixtures', 'policy.yaml'), 'utf8')
 export const LIMITS_TEXT = readFileSync(path.join(REPO, 'config', 'limits.yaml'), 'utf8')
 
 export function tempRepo(policyText: string = POLICY_TEXT, limitsText: string = LIMITS_TEXT) {

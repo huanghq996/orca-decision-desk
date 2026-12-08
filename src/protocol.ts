@@ -2,6 +2,7 @@
 import type { HandbookView } from '../../src/panel/handbook-view.ts'
 import type { LimitsLoadResult, LimitsSaveInput, LimitsSaveResult } from '../../src/panel/limits-view.ts'
 import type { LoadResult, SaveInput, SaveResult } from '../../src/panel/policy-view.ts'
+import type { ThreadsView } from '../../src/panel/threads-view.ts'
 
 /** 面板与 dev 的连接方式：本机子进程，或经 HTTP 连 dev 上的 panel-server.ts（是否已存连接令牌）。 */
 export type Connection = { mode: 'local' } | { mode: 'remote'; url: string; hasToken: boolean }
@@ -18,6 +19,10 @@ declare module 'orca' {
     'limits.save': { input: LimitsSaveInput; output: LimitsSaveResult }
     /** 只读：知识库里的决策手册与否决清单，按领域分节。 */
     'handbook.get': { output: HandbookView }
+    /** 只读：支线（跨 bot、跨对话的话题）；dev 上按 Orca 现状推算状态与最近活动后返回。 */
+    'threads.get': { output: ThreadsView }
+    /** 在主区域打开宽的「支线」标签页：找到 agent-office 的工作区，在其中打开 docs/threads.threads（由本插件的自定义编辑器渲染）。 */
+    'threads.openTab': { output: { ok: true; workspace: string } | { ok: false; error: string } }
     /** 当前连接方式；远程模式下面板读取失败时据此显示「连接令牌」输入框。 */
     'connection.get': { output: Connection }
     /** 把连接令牌存进本插件的加密存储（secrets:own）。 */

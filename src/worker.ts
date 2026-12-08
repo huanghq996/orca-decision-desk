@@ -11,15 +11,36 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { HandbookView } from '../../src/panel/handbook-view.ts'
 import type { LimitsLoadResult, LimitsSaveResult } from '../../src/panel/limits-view.ts'
 import type { LoadResult, SaveResult } from '../../src/panel/policy-view.ts'
+import type { ThreadsView } from '../../src/panel/threads-view.ts'
 import type { Connection } from './protocol'
 
 /** 本插件在 agent-office 仓库的 orca-plugin/ 下，以开发文件夹加载（只在本机模式下用到）。 */
 export const REPO = path.resolve(import.meta.dirname, '..', '..')
 const CLI = path.join(REPO, 'src', 'panel', 'policy-cli.ts')
 
-type Command = 'get' | 'save' | 'limits-get' | 'limits-save' | 'handbook-get'
+type Command = 'get' | 'save' | 'limits-get' | 'limits-save' | 'handbook-get' | 'threads-get'
 
 export const TOKEN_KEY = 'panelToken'
+/** 「支线」标签页打开的文件：agent-office 仓库里提交的一个占位文件，本插件的自定义编辑器（扩展名 .threads）接管它，内容不用。 */
+export const THREADS_FILE = 'docs/threads.threads'
+
+export interface WorkspaceRow {
+  id: string
+  name: string
+  project?: string | null
+  path: string
+  branch: string | null
+}
+
+const isAgentOffice = (w: WorkspaceRow): boolean => w.project === 'agent-office' || /(^|[\\/])agent-office([\\/]|$)/.test(w.path)
+
+/** 按「文件最可能在」排序 agent-office 的工作区：main 分支（占位文件已合入）、当前聚焦的、其余。 */
+export function candidateWorkspaces(all: WorkspaceRow[], focusedId: string | undefined): WorkspaceRow[] {
+  const mine = all.filter(isAgentOffice)
+  const rank = (w: WorkspaceRow): number => (w.branch === 'main' ? 0 : w.id === focusedId ? 1 : 2)
+  return [...mine].sort((a, b) => rank(a) - rank(b))
+}
+
 const URL_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,200}$/
 
@@ -92,6 +113,24 @@ export function createActivate(repoRoot: string): (orca: OrcaWorkerApi) => void 
     orca.panels.handle('limits.get', () => run<LimitsLoadResult>('limits-get'))
     orca.panels.handle('limits.save', (input) => run<LimitsSaveResult>('limits-save', input))
     orca.panels.handle('handbook.get', () => run<HandbookView>('handbook-get'))
+    orca.panels.handle('threads.get', () => run<ThreadsView>('threads-get'))
+    orca.panels.handle('threads.openTab', async () => {
+      const { workspaces } = await orca.host.call('workspace.list')
+      const focused = (await orca.host.call('workspace.readContext'))?.workspaceId
+      const candidates = candidateWorkspaces(workspaces, focused)
+      if (!candidates.length) return { ok: false as const, error: '在 Orca 里找不到 agent-office 的工作区：先在 Orca 里打开 agent-office 仓库（支线页是它里面的 docs/threads.threads）' }
+      const errors: string[] = []
+      for (const w of candidates) {
+        try {
+          await orca.host.call('workspace.open', { workspaceId: w.id })
+          await orca.host.call('editor.open', { workspaceId: w.id, path: THREADS_FILE })
+          return { ok: true as const, workspace: w.name }
+        } catch (err) {
+          errors.push(`${w.name}：${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      return { ok: false as const, error: `没能打开 ${THREADS_FILE}（该文件在 agent-office 的 main 分支里，旧工作区可能还没有）：${errors.join('；')}` }
+    })
     orca.panels.handle('connection.get', async (): Promise<Connection> => {
       const url = await readRemoteUrl(orca).catch(() => null)
       return url ? { mode: 'remote', url, hasToken: (await token()) !== null } : { mode: 'local' }

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "decision-desk",
   "name": "决策台",
-  "version": "0.3.0",
-  "description": "agent-office 工作台的决策台面板：权限矩阵（每类动作三档，限范围时填字段）与运行参数（worker 并发上限、各部门唤醒间隔与在研上限），保存前校验、保存后自动 git 提交；另有只读的「手册」页浏览决策手册与否决清单。",
+  "version": "0.4.0",
+  "description": "agent-office 工作台的决策台：右侧面板里的权限矩阵（每类动作三档，限范围时填字段）与运行参数（worker 并发上限、各部门唤醒间隔与在研上限），保存前校验、保存后自动 git 提交；只读的「手册」页浏览决策手册与否决清单；「支线」页把跨 bot、跨对话的话题归并成支线，可在主区域的宽标签页里打开，看主题、状态、时间，排序过滤。",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -30,6 +30,17 @@
         "placeholder": "http://100.64.0.4:8792",
         "description": "留空：本机模式，插件须在 agent-office 仓库的 orca-plugin/ 下以开发文件夹加载。填 http://主机:端口：经 tailnet 调 dev 上的面板后端（systemd 服务 agent-office-panel），读写、校验与 git 提交都在 dev 上。连接令牌在面板里粘贴，存进本插件的加密存储。"
       }
+    ],
+    "customEditors": [
+      {
+        "id": "threads",
+        "title": "支线",
+        "extensions": [
+          ".threads"
+        ],
+        "entry": "src/threads-editor.ts",
+        "frame": "isolated"
+      }
     ]
   },
   "capabilities": [
@@ -38,6 +49,12 @@
     },
     {
       "kind": "secrets:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
     }
   ]
 }
